@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const { Op } = require('sequelize');
 const {
   sequelize,
@@ -8,28 +6,11 @@ const {
   ProductAttribute,
   OrderItem,
 } = require('../models');
+const {
+  uploadImageToSupabase,
+  deleteImageFromSupabase,
+} = require('../utils/supabaseStorage');
 
-// Helper menghapus berkas gambar fisik di folder uploads/
-function removeLocalImage(imageUrl) {
-  if (!imageUrl || typeof imageUrl !== 'string' || !imageUrl.startsWith('/uploads/')) {
-    return;
-  }
-  const filePath = path.join(__dirname, '..', '..', imageUrl);
-  if (fs.existsSync(filePath)) {
-    fs.unlink(filePath, (err) => {
-      if (err) console.error('[FILE CLEANUP ERROR]', err.message);
-    });
-  }
-}
-
-// Helper menghapus berkas baru jika validasi request gagal
-function cleanupUploadedFile(file) {
-  if (file && file.path && fs.existsSync(file.path)) {
-    fs.unlink(file.path, () => {});
-  }
-}
-
-// Helper parsing spesifikasi dinamis (mendukung JSON string dari multipart maupun Array dari JSON body)
 function parseProductAttributes(raw) {
   if (raw === undefined) {
     return { provided: false, valid: true, value: [] };
@@ -77,7 +58,6 @@ function parseProductAttributes(raw) {
   return { provided: true, valid: true, value: cleaned };
 }
 
-// GET /api/products — REQ-PROD-01, REQ-PROD-02, REQ-CUST-01
 async function getAllProducts(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
@@ -126,7 +106,6 @@ async function getAllProducts(req, res, next) {
   }
 }
 
-// GET /api/products/:id — REQ-CUST-02
 async function getProductById(req, res, next) {
   try {
     const product = await Product.findByPk(req.params.id, {
@@ -162,9 +141,10 @@ async function getProductById(req, res, next) {
   }
 }
 
-// POST /api/products — REQ-PROD-03 & REQ-PROD-04
 async function createProduct(req, res, next) {
   const transaction = await sequelize.transaction();
+  let uploadedImageUrl = null;
+
   try {
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
     const description =
@@ -179,7 +159,6 @@ async function createProduct(req, res, next) {
 
     if (!name) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Nama produk wajib diisi.',
@@ -188,7 +167,6 @@ async function createProduct(req, res, next) {
 
     if (!Number.isInteger(categoryId) || categoryId <= 0) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Kategori produk wajib dipilih.',
@@ -198,7 +176,6 @@ async function createProduct(req, res, next) {
     const categoryExists = await Category.findByPk(categoryId, { transaction });
     if (!categoryExists) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Kategori yang dipilih tidak ditemukan.',
@@ -207,7 +184,6 @@ async function createProduct(req, res, next) {
 
     if (Number.isNaN(price) || price <= 0) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Harga produk wajib berupa angka lebih dari 0.',
@@ -216,7 +192,6 @@ async function createProduct(req, res, next) {
 
     if (!Number.isInteger(stock) || stock < 0) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Stok produk wajib berupa bilangan bulat minimal 0.',
@@ -225,7 +200,6 @@ async function createProduct(req, res, next) {
 
     if (!Number.isInteger(minStock) || minStock < 0) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Batas minimum stok (min_stock) wajib berupa bilangan bulat minimal 0.',
@@ -235,14 +209,15 @@ async function createProduct(req, res, next) {
     const attrResult = parseProductAttributes(req.body.attributes);
     if (!attrResult.valid) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: attrResult.message,
       });
     }
 
-    const imageUrl = req.file ? `/uploads/${req.file.filename}` : null;
+    if (req.file) {
+      uploadedImageUrl = await uploadImageToSupabase(req.file, 'products');
+    }
 
     const newProduct = await Product.create(
       {
@@ -252,7 +227,7 @@ async function createProduct(req, res, next) {
         price,
         stock,
         min_stock: minStock,
-        image_url: imageUrl,
+        image_url: uploadedImageUrl,
       },
       { transaction }
     );
@@ -284,19 +259,21 @@ async function createProduct(req, res, next) {
     });
   } catch (error) {
     await transaction.rollback();
-    cleanupUploadedFile(req.file);
+    if (uploadedImageUrl) {
+      await deleteImageFromSupabase(uploadedImageUrl);
+    }
     next(error);
   }
 }
 
-// PUT /api/products/:id — REQ-PROD-05 & REQ-STK-04 (mendukung partial update min_stock)
 async function updateProduct(req, res, next) {
   const transaction = await sequelize.transaction();
+  let uploadedImageUrl = null;
+
   try {
     const product = await Product.findByPk(req.params.id, { transaction });
     if (!product) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(404).json({
         success: false,
         message: 'Produk tidak ditemukan.',
@@ -309,7 +286,6 @@ async function updateProduct(req, res, next) {
       const name = String(req.body.name).trim();
       if (!name) {
         await transaction.rollback();
-        cleanupUploadedFile(req.file);
         return res.status(400).json({
           success: false,
           message: 'Nama produk tidak boleh kosong.',
@@ -327,7 +303,6 @@ async function updateProduct(req, res, next) {
       const categoryId = Number(req.body.category_id);
       if (!Number.isInteger(categoryId) || categoryId <= 0) {
         await transaction.rollback();
-        cleanupUploadedFile(req.file);
         return res.status(400).json({
           success: false,
           message: 'Kategori produk tidak valid.',
@@ -336,7 +311,6 @@ async function updateProduct(req, res, next) {
       const categoryExists = await Category.findByPk(categoryId, { transaction });
       if (!categoryExists) {
         await transaction.rollback();
-        cleanupUploadedFile(req.file);
         return res.status(400).json({
           success: false,
           message: 'Kategori yang dipilih tidak ditemukan.',
@@ -349,7 +323,6 @@ async function updateProduct(req, res, next) {
       const price = Number(req.body.price);
       if (Number.isNaN(price) || price <= 0) {
         await transaction.rollback();
-        cleanupUploadedFile(req.file);
         return res.status(400).json({
           success: false,
           message: 'Harga produk wajib berupa angka lebih dari 0.',
@@ -362,7 +335,6 @@ async function updateProduct(req, res, next) {
       const stock = Number(req.body.stock);
       if (!Number.isInteger(stock) || stock < 0) {
         await transaction.rollback();
-        cleanupUploadedFile(req.file);
         return res.status(400).json({
           success: false,
           message: 'Stok produk wajib berupa bilangan bulat minimal 0.',
@@ -375,7 +347,6 @@ async function updateProduct(req, res, next) {
       const minStock = Number(req.body.min_stock);
       if (!Number.isInteger(minStock) || minStock < 0) {
         await transaction.rollback();
-        cleanupUploadedFile(req.file);
         return res.status(400).json({
           success: false,
           message: 'Batas minimum stok (min_stock) wajib berupa bilangan bulat minimal 0.',
@@ -387,7 +358,6 @@ async function updateProduct(req, res, next) {
     const attrResult = parseProductAttributes(req.body.attributes);
     if (!attrResult.valid) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: attrResult.message,
@@ -396,14 +366,14 @@ async function updateProduct(req, res, next) {
 
     const oldImageUrl = product.image_url;
     if (req.file) {
-      updatePayload.image_url = `/uploads/${req.file.filename}`;
+      uploadedImageUrl = await uploadImageToSupabase(req.file, 'products');
+      updatePayload.image_url = uploadedImageUrl;
     }
 
     if (Object.keys(updatePayload).length > 0) {
       await product.update(updatePayload, { transaction });
     }
 
-    // Jika field attributes dikirim, ganti seluruh spesifikasi dinamis produk terkait
     if (attrResult.provided) {
       await ProductAttribute.destroy({
         where: { product_id: product.id },
@@ -424,9 +394,8 @@ async function updateProduct(req, res, next) {
 
     await transaction.commit();
 
-    // Hapus foto lama setelah pembaruan database berhasil
-    if (req.file && oldImageUrl) {
-      removeLocalImage(oldImageUrl);
+    if (uploadedImageUrl && oldImageUrl) {
+      await deleteImageFromSupabase(oldImageUrl);
     }
 
     const updatedWithRelations = await Product.findByPk(product.id, {
@@ -444,12 +413,13 @@ async function updateProduct(req, res, next) {
     });
   } catch (error) {
     await transaction.rollback();
-    cleanupUploadedFile(req.file);
+    if (uploadedImageUrl) {
+      await deleteImageFromSupabase(uploadedImageUrl);
+    }
     next(error);
   }
 }
 
-// DELETE /api/products/:id — REQ-PROD-06 (Tolak jika sudah tercatat di order_items)
 async function deleteProduct(req, res, next) {
   try {
     const product = await Product.findByPk(req.params.id);
@@ -475,7 +445,7 @@ async function deleteProduct(req, res, next) {
     await product.destroy();
 
     if (oldImageUrl) {
-      removeLocalImage(oldImageUrl);
+      await deleteImageFromSupabase(oldImageUrl);
     }
 
     return res.status(200).json({

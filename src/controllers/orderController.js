@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const { Op } = require('sequelize');
 const {
   sequelize,
@@ -9,6 +7,10 @@ const {
   User,
   StockMovement,
 } = require('../models');
+const {
+  uploadImageToSupabase,
+  deleteImageFromSupabase,
+} = require('../utils/supabaseStorage');
 
 const VALID_STATUSES = [
   'Menunggu Konfirmasi',
@@ -25,24 +27,6 @@ const ALLOWED_TRANSITIONS = {
   Selesai: [],
   Dibatalkan: [],
 };
-
-function removeLocalImage(imageUrl) {
-  if (!imageUrl || typeof imageUrl !== 'string' || !imageUrl.startsWith('/uploads/')) {
-    return;
-  }
-  const filePath = path.join(__dirname, '..', '..', imageUrl);
-  if (fs.existsSync(filePath)) {
-    fs.unlink(filePath, (err) => {
-      if (err) console.error('[FILE CLEANUP ERROR]', err.message);
-    });
-  }
-}
-
-function cleanupUploadedFile(file) {
-  if (file && file.path && fs.existsSync(file.path)) {
-    fs.unlink(file.path, () => {});
-  }
-}
 
 function parseExtraAttributes(raw) {
   if (raw === undefined) {
@@ -345,12 +329,13 @@ async function createOrder(req, res, next) {
 
 async function uploadPaymentProof(req, res, next) {
   const transaction = await sequelize.transaction();
+  let uploadedProofUrl = null;
+
   try {
     const order = await Order.findByPk(req.params.id, { transaction });
 
     if (!order) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(404).json({
         success: false,
         message: 'Pesanan tidak ditemukan.',
@@ -359,7 +344,6 @@ async function uploadPaymentProof(req, res, next) {
 
     if (order.user_id !== req.user.id) {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(403).json({
         success: false,
         message: 'Anda tidak memiliki izin untuk mengubah pesanan milik pengguna lain.',
@@ -368,7 +352,6 @@ async function uploadPaymentProof(req, res, next) {
 
     if (order.status !== 'Menunggu Konfirmasi') {
       await transaction.rollback();
-      cleanupUploadedFile(req.file);
       return res.status(400).json({
         success: false,
         message: 'Bukti transfer hanya dapat diunggah saat pesanan berstatus Menunggu Konfirmasi.',
@@ -384,16 +367,17 @@ async function uploadPaymentProof(req, res, next) {
     }
 
     const oldProofUrl = order.payment_proof_url;
+    uploadedProofUrl = await uploadImageToSupabase(req.file, 'payment-proofs');
 
     await order.update(
-      { payment_proof_url: `/uploads/${req.file.filename}` },
+      { payment_proof_url: uploadedProofUrl },
       { transaction }
     );
 
     await transaction.commit();
 
     if (oldProofUrl) {
-      removeLocalImage(oldProofUrl);
+      await deleteImageFromSupabase(oldProofUrl);
     }
 
     const updatedOrder = await Order.findByPk(order.id, {
@@ -407,7 +391,9 @@ async function uploadPaymentProof(req, res, next) {
     });
   } catch (error) {
     await transaction.rollback();
-    cleanupUploadedFile(req.file);
+    if (uploadedProofUrl) {
+      await deleteImageFromSupabase(uploadedProofUrl);
+    }
     next(error);
   }
 }
@@ -644,7 +630,7 @@ async function deleteOrder(req, res, next) {
     await order.destroy();
 
     if (oldProofUrl) {
-      removeLocalImage(oldProofUrl);
+      await deleteImageFromSupabase(oldProofUrl);
     }
 
     return res.status(200).json({
