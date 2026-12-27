@@ -432,7 +432,12 @@ const swaggerSpec = {
                   stock: { type: 'integer', example: 10 },
                   min_stock: { type: 'integer', example: 5 },
                   description: { type: 'string', example: 'Rantai original 9-speed anti karat' },
-                  attributes: { type: 'string', description: 'JSON string array atribut opsional' },
+                  // Default diisi JSON array kosong '[]' agar lolos JSON.parse() di controller saat tombol Execute diklik
+                  attributes: {
+                    type: 'string',
+                    example: '[]',
+                    description: 'JSON string array atribut opsional (contoh: [] atau [{"name":"Warna","value":"Hitam"}])',
+                  },
                   image: { type: 'string', format: 'binary', description: 'File gambar (.jpg/.jpeg/.png, disarankan < 4 MB)' },
                 },
               },
@@ -483,7 +488,12 @@ const swaggerSpec = {
                   stock: { type: 'integer', example: 12 },
                   min_stock: { type: 'integer', example: 5 },
                   description: { type: 'string', example: 'Deskripsi produk diperbarui' },
-                  attributes: { type: 'string', description: 'JSON string array atribut opsional' },
+                  // Default diisi JSON array kosong '[]' agar lolos JSON.parse() di controller saat update via Swagger UI
+                  attributes: {
+                    type: 'string',
+                    example: '[]',
+                    description: 'JSON string array atribut opsional (contoh: [] atau [{"name":"Warna","value":"Hitam"}])',
+                  },
                   image: { type: 'string', format: 'binary', description: 'File gambar baru (opsional)' },
                 },
               },
