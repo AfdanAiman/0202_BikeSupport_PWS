@@ -1,6 +1,5 @@
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
 const multer = require('multer');
 require('dotenv').config();
 
@@ -15,15 +14,10 @@ const userRoutes = require('./routes/userRoutes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Middleware global untuk CORS, JSON, dan form-urlencoded
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Menyajikan folder uploads secara statis agar Coil Android bisa memuat foto produk & bukti bayar
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
-
-// Endpoint root untuk pengecekan status server
 app.get('/', (req, res) => {
   res.status(200).json({
     success: true,
@@ -32,7 +26,6 @@ app.get('/', (req, res) => {
   });
 });
 
-// Pendaftaran seluruh 6 rute utama API sesuai SRS
 app.use('/api/auth', authRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
@@ -40,7 +33,6 @@ app.use('/api/orders', orderRoutes);
 app.use('/api/stock-movements', stockMovementRoutes);
 app.use('/api/users', userRoutes);
 
-// Middleware penanganan rute tidak ditemukan (404)
 app.use((req, res) => {
   res.status(404).json({
     success: false,
@@ -48,7 +40,6 @@ app.use((req, res) => {
   });
 });
 
-// Middleware penanganan error global (termasuk error ukuran/format Multer)
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     const message =
@@ -68,11 +59,14 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Uji koneksi PostgreSQL, sinkronisasi tabel, lalu jalankan server Express
 async function startServer() {
   try {
+    const dbLabel = process.env.DATABASE_URL
+      ? 'Supabase Cloud PostgreSQL'
+      : process.env.DB_NAME || 'PostgreSQL';
+
     await sequelize.authenticate();
-    console.log(`[DB] Koneksi ke PostgreSQL (${process.env.DB_NAME}) berhasil.`);
+    console.log(`[DB] Koneksi ke ${dbLabel} berhasil.`);
 
     await sequelize.sync();
     console.log('[DB] 7 tabel relasional BikeSupport tersinkronisasi.');
@@ -86,4 +80,8 @@ async function startServer() {
   }
 }
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = app;
