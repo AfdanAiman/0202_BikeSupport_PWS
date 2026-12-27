@@ -158,13 +158,14 @@ const swaggerSpec = {
         },
       },
 
-      // Payload pencatatan mutasi stok masuk/keluar baru
+      // Payload pencatatan mutasi stok MASUK/KELUAR baru (disesuaikan dengan ENUM database)
       StockMovementCreateRequest: {
         type: 'object',
         required: ['product_id', 'type', 'quantity'],
         properties: {
           product_id: { type: 'integer', example: 1 },
-          type: { type: 'string', enum: ['IN', 'OUT'], example: 'IN' },
+          // Menggunakan MASUK / KELUAR sesuai definisi ENUM di tabel stock_movements
+          type: { type: 'string', enum: ['MASUK', 'KELUAR'], example: 'MASUK' },
           quantity: { type: 'integer', example: 15 },
           notes: { type: 'string', example: 'Restock dari supplier utama' },
           extra_attributes: {
@@ -174,11 +175,12 @@ const swaggerSpec = {
         },
       },
 
-      // Payload pembaruan data mutasi stok
+      // Payload pembaruan data mutasi stok (disesuaikan dengan ENUM database)
       StockMovementUpdateRequest: {
         type: 'object',
         properties: {
-          type: { type: 'string', enum: ['IN', 'OUT'], example: 'IN' },
+          // Menggunakan MASUK / KELUAR sesuai definisi ENUM di tabel stock_movements
+          type: { type: 'string', enum: ['MASUK', 'KELUAR'], example: 'MASUK' },
           quantity: { type: 'integer', example: 20 },
           notes: { type: 'string', example: 'Koreksi jumlah stok masuk' },
           extra_attributes: {
@@ -700,7 +702,8 @@ const swaggerSpec = {
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: 'search', in: 'query', schema: { type: 'string' }, description: 'Kata kunci catatan/produk' },
-          { name: 'type', in: 'query', schema: { type: 'string', enum: ['IN', 'OUT'] }, description: 'Filter jenis mutasi' },
+          // Filter jenis mutasi disesuaikan ke MASUK / KELUAR sesuai ENUM database
+          { name: 'type', in: 'query', schema: { type: 'string', enum: ['MASUK', 'KELUAR'] }, description: 'Filter jenis mutasi (MASUK atau KELUAR)' },
           { name: 'product_id', in: 'query', schema: { type: 'integer' }, description: 'Filter berdasarkan ID produk' },
         ],
         responses: {
