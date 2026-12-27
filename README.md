@@ -26,13 +26,13 @@ Repositori resmi layanan backend REST API untuk Proyek Akhir Mata Kuliah **Penge
 - **Deployment:** Vercel Serverless (`vercel.json`)
 
 ### Entitas Database Relasional (7 Tabel)
-1. `users` — Data akun pengguna, *role* (`Admin`/`Customer`), dan status aktif/nonaktif
+1. `users` — Data akun pengguna, *role* (`Admin`/`Customer`), dan status (`Aktif`/`Nonaktif`)
 2. `categories` — Kategori suku cadang dan `extra_attributes` JSON
-3. `products` — Katalog produk, harga, stok, `min_stock`, dan URL gambar Supabase Storage
+3. `products` — Katalog produk, harga, stok, `min_stock`, dan URL gambar Supabase Storage (relasi ke `categories`)
 4. `product_attributes` — Spesifikasi dinamis per produk (relasi ke `products`)
-5. `orders` — Header pesanan, alamat pengiriman, status pesanan, dan bukti pembayaran
+5. `orders` — Header pesanan, total harga, alamat pengiriman, status pesanan, dan bukti pembayaran (relasi ke `users`)
 6. `order_items` — Detail item pesanan (relasi ke `orders` & `products`)
-7. `stock_movements` — Riwayat mutasi stok masuk/keluar gudang (relasi ke `products` & `users`)
+7. `stock_movements` — Riwayat mutasi stok gudang `MASUK`/`KELUAR` dan `extra_attributes` JSON (relasi ke `products`)
 
 ---
 
@@ -47,7 +47,7 @@ Seluruh 5 modul bisnis utama telah mendukung operasi **CRUDS** (*Create, Read, U
 | **Categories** (`/api/categories`) | Admin & Customer (`GET`), Admin (`POST/PUT/DELETE`) | CRUDS kategori suku cadang (`?search=`), `extra_attributes` JSON, & proteksi relasi produk |
 | **Products** (`/api/products`) | Admin & Customer (`GET`), Admin (`POST/PUT/DELETE`) | CRUDS katalog produk (`?search=`, `?category_id=`), spesifikasi dinamis, unggah foto *multipart* ke Supabase Storage |
 | **Orders** (`/api/orders`) | Customer & Admin | Checkout pesanan, riwayat milik sendiri (`/my`), unggah bukti transfer (`/:id/payment-proof`), pembatalan oleh Customer (`/:id/cancel`), update status Admin (`/:id/status`), & pencarian (`?search=`, `?status=`) |
-| **Stock Movements** (`/api/stock-movements`) | Khusus Admin | CRUDS mutasi stok gudang (`?search=`, `?type=`, `?product_id=`) dengan sinkronisasi stok produk atomik |
+| **Stock Movements** (`/api/stock-movements`) | Khusus Admin | CRUDS mutasi stok gudang `MASUK`/`KELUAR` (`?search=`, `?type=`, `?product_id=`) dengan sinkronisasi stok produk atomik |
 | **Users** (`/api/users`) | Admin & Profil Mandiri (`/me`) | CRUDS manajemen pengguna (`?search=`, `?role=`, `?status=`), akses profil pribadi (`/me`), dan penonaktifan akun |
 
 ---
@@ -70,3 +70,34 @@ Seluruh 5 modul bisnis utama telah mendukung operasi **CRUDS** (*Create, Read, U
    ```bash
    git clone [https://github.com/AfdanAiman/0202_BikeSupport_PWS.git](https://github.com/AfdanAiman/0202_BikeSupport_PWS.git)
    cd 0202_BikeSupport_PWS
+   ```
+2. Pasang dependensi:
+   ```bash
+   npm install
+   ```
+3. Salin `.env.example` menjadi `.env`, lalu isi variabel lingkungan berikut:
+
+| Variabel | Keterangan |
+| :--- | :--- |
+| `PORT` | Port server lokal (default `3000`, tidak perlu diisi di Vercel) |
+| `DATABASE_URL` | *Connection string* PostgreSQL Supabase (*Transaction/Session Pooler*) |
+| `JWT_ACCESS_SECRET` | Kunci rahasia penandatanganan *Access Token* JWT |
+| `JWT_REFRESH_SECRET` | Kunci rahasia penandatanganan *Refresh Token* JWT |
+| `JWT_ACCESS_EXPIRES_IN` | Masa berlaku *Access Token* (contoh: `15m`) |
+| `JWT_REFRESH_EXPIRES_IN` | Masa berlaku *Refresh Token* (contoh: `7d`) |
+| `SUPABASE_URL` | URL proyek Supabase (`https://<project-ref>.supabase.co`) |
+| `SUPABASE_SECRET_KEY` | Kunci rahasia Supabase Storage untuk unggah/hapus berkas |
+| `SUPABASE_BUCKET` | Nama bucket publik Supabase Storage (`bikesupport-uploads`) |
+
+4. Sinkronisasi 7 tabel & isi data awal (opsional jika database masih kosong):
+   ```bash
+   npm run seed
+   ```
+5. Jalankan server lokal:
+   ```bash
+   npm run dev
+   ```
+   API aktif di `http://localhost:3000` dan Swagger UI lokal di `http://localhost:3000/api-docs`.
+
+---
+
