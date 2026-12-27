@@ -1,26 +1,35 @@
 {
-  "name": "0202_api_bikesupport",
+  "name": "0202_bikesupport_pws",
   "version": "1.0.0",
-  "description": "Repositori resmi layanan backend REST API untuk Proyek Akhir Mata Kuliah **Pengembangan Aplikasi Mobile (PAM) 2026** — Program Studi Teknologi Informasi, Universitas Muhammadiyah Yogyakarta.",
-  "main": "index.js",
+  "description": "Backend REST API BikeSupport untuk Proyek Akhir Mata Kuliah Pengembangan Web Service (PWS) 2026 - Program Studi Teknologi Informasi, Universitas Muhammadiyah Yogyakarta.",
+  "main": "src/server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed": "node src/seeders/seed.js"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/AfdanAiman/0202_API_BikeSupport.git"
+    "url": "git+https://github.com/AfdanAiman/0202_BikeSupport_PWS.git"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "nodejs",
+    "express",
+    "postgresql",
+    "sequelize",
+    "jwt",
+    "swagger",
+    "supabase",
+    "vercel",
+    "rest-api"
+  ],
+  "author": "Afdan Aiman Saputra (20240140202)",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/AfdanAiman/0202_API_BikeSupport/issues"
+    "url": "https://github.com/AfdanAiman/0202_BikeSupport_PWS/issues"
   },
-  "homepage": "https://github.com/AfdanAiman/0202_API_BikeSupport#readme",
+  "homepage": "https://0202-bike-support-pws.vercel.app/api-docs",
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
     "bcryptjs": "^3.0.3",
