@@ -1,3 +1,4 @@
+// Mengimpor operator query, instance Sequelize (untuk transaksi atomik), model terkait, dan utilitas Supabase Storage
 const { Op } = require('sequelize');
 const {
   sequelize,
@@ -12,6 +13,7 @@ const {
   deleteImageFromSupabase,
 } = require('../utils/supabaseStorage');
 
+// Daftar status pesanan resmi yang diizinkan oleh sistem
 const VALID_STATUSES = [
   'Menunggu Konfirmasi',
   'Diproses',
@@ -19,8 +21,10 @@ const VALID_STATUSES = [
   'Dibatalkan',
 ];
 
+// Status pesanan yang menyebabkan stok produk harus dalam keadaan sudah terpotong
 const STOCK_DEDUCTED_STATUSES = ['Diproses', 'Selesai'];
 
+// Aturan state machine transisi status pesanan yang sah (mencegah perubahan mundur/loncat ilegal)
 const ALLOWED_TRANSITIONS = {
   'Menunggu Konfirmasi': ['Diproses', 'Dibatalkan'],
   Diproses: ['Selesai', 'Dibatalkan'],
@@ -28,6 +32,7 @@ const ALLOWED_TRANSITIONS = {
   Dibatalkan: [],
 };
 
+// Helper validasi kolom JSON extra_attributes dengan penanda "provided" untuk membedakan update parsial
 function parseExtraAttributes(raw) {
   if (raw === undefined) {
     return { provided: false, valid: true, value: null };
@@ -73,6 +78,7 @@ function parseExtraAttributes(raw) {
   };
 }
 
+// Konfigurasi relasi JOIN standar saat memuat data pesanan (pembeli + daftar item + info produk)
 const orderIncludeRelations = [
   {
     model: User,
@@ -93,6 +99,7 @@ const orderIncludeRelations = [
   },
 ];
 
+// GET /api/orders — Mengambil semua pesanan dengan fitur pencarian & filter status (Khusus Admin)
 async function getAllOrders(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
@@ -100,10 +107,12 @@ async function getAllOrders(req, res, next) {
 
     const where = {};
 
+    // Terapkan filter status jika valid
     if (status && VALID_STATUSES.includes(status)) {
       where.status = status;
     }
 
+    // Pencarian lintas kolom: alamat pengiriman, nama/email pembeli, atau ID pesanan (jika angka)
     if (search) {
       const orConditions = [
         { shipping_address: { [Op.iLike]: `%${search}%` } },
@@ -119,6 +128,7 @@ async function getAllOrders(req, res, next) {
       where[Op.or] = orConditions;
     }
 
+    // Urutkan dari pesanan terbaru ke terlama
     const orders = await Order.findAll({
       where,
       include: orderIncludeRelations,
@@ -138,9 +148,11 @@ async function getAllOrders(req, res, next) {
   }
 }
 
+// GET /api/orders/my — Mengambil riwayat pesanan khusus milik Customer yang sedang login (isolasi data)
 async function getMyOrders(req, res, next) {
   try {
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    // Kunci query berdasarkan req.user.id dari JWT agar tidak bisa melihat pesanan orang lain
     const where = { user_id: req.user.id };
 
     if (status && VALID_STATUSES.includes(status)) {
@@ -166,6 +178,7 @@ async function getMyOrders(req, res, next) {
   }
 }
 
+// GET /api/orders/:id — Mengambil detail pesanan (Admin bebas akses, Customer hanya milik sendiri)
 async function getOrderById(req, res, next) {
   try {
     const order = await Order.findByPk(req.params.id, {
@@ -179,6 +192,7 @@ async function getOrderById(req, res, next) {
       });
     }
 
+    // Validasi kepemilikan data (Object-Level Authorization) untuk role Customer
     if (req.user.role === 'Customer' && order.user_id !== req.user.id) {
       return res.status(403).json({
         success: false,
@@ -196,7 +210,9 @@ async function getOrderById(req, res, next) {
   }
 }
 
+// POST /api/orders — Membuat pesanan baru (Checkout Customer) menggunakan transaksi database atomik
 async function createOrder(req, res, next) {
+  // Memulai transaksi agar pembuatan header order & order_items bersifat all-or-nothing
   const transaction = await sequelize.transaction();
   try {
     const shippingAddress =
@@ -205,6 +221,7 @@ async function createOrder(req, res, next) {
         : '';
     const rawItems = req.body.items;
 
+    // Validasi alamat pengiriman wajib diisi
     if (!shippingAddress) {
       await transaction.rollback();
       return res.status(400).json({
@@ -213,6 +230,7 @@ async function createOrder(req, res, next) {
       });
     }
 
+    // Validasi daftar item minimal berisi 1 produk
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       await transaction.rollback();
       return res.status(400).json({
@@ -230,6 +248,7 @@ async function createOrder(req, res, next) {
       });
     }
 
+    // Menggabungkan item dengan product_id yang sama agar jumlah quantity diakumulasi secara akurat
     const mergedMap = new Map();
     for (const item of rawItems) {
       const productId = Number(item?.product_id);
@@ -257,7 +276,9 @@ async function createOrder(req, res, next) {
     let totalAmount = 0;
     const preparedItems = [];
 
+    // Validasi ketersediaan produk & stok sekaligus hitung total harga dari harga asli di database
     for (const [productId, quantity] of mergedMap.entries()) {
+      // Gunakan row-level lock (SELECT ... FOR UPDATE) untuk mencegah race condition saat checkout bersamaan
       const product = await Product.findByPk(productId, {
         transaction,
         lock: transaction.LOCK.UPDATE,
@@ -279,6 +300,7 @@ async function createOrder(req, res, next) {
         });
       }
 
+      // Ambil snapshot harga produk saat transaksi dibuat agar perubahan harga di masa depan tidak mengubah nota lama
       const unitPrice = Number(product.price);
       totalAmount += unitPrice * quantity;
       preparedItems.push({
@@ -288,6 +310,7 @@ async function createOrder(req, res, next) {
       });
     }
 
+    // Simpan header pesanan dengan status awal "Menunggu Konfirmasi"
     const newOrder = await Order.create(
       {
         user_id: req.user.id,
@@ -300,6 +323,7 @@ async function createOrder(req, res, next) {
       { transaction }
     );
 
+    // Simpan seluruh detail item pesanan secara batch (bulkCreate)
     await OrderItem.bulkCreate(
       preparedItems.map((item) => ({
         order_id: newOrder.id,
@@ -310,8 +334,10 @@ async function createOrder(req, res, next) {
       { transaction }
     );
 
+    // Commit transaksi jika seluruh langkah sukses
     await transaction.commit();
 
+    // Muat ulang data pesanan lengkap dengan relasinya untuk dikembalikan ke klien
     const createdOrder = await Order.findByPk(newOrder.id, {
       include: orderIncludeRelations,
     });
@@ -327,6 +353,7 @@ async function createOrder(req, res, next) {
   }
 }
 
+// POST /api/orders/:id/payment-proof — Unggah foto bukti pembayaran ke Supabase Storage (Khusus Customer pemilik)
 async function uploadPaymentProof(req, res, next) {
   const transaction = await sequelize.transaction();
   let uploadedProofUrl = null;
@@ -342,6 +369,7 @@ async function uploadPaymentProof(req, res, next) {
       });
     }
 
+    // Pastikan hanya pemilik pesanan yang dapat mengunggah bukti bayar
     if (order.user_id !== req.user.id) {
       await transaction.rollback();
       return res.status(403).json({
@@ -350,6 +378,7 @@ async function uploadPaymentProof(req, res, next) {
       });
     }
 
+    // Bukti transfer hanya boleh diunggah/diganti sebelum pesanan diproses Admin
     if (order.status !== 'Menunggu Konfirmasi') {
       await transaction.rollback();
       return res.status(400).json({
@@ -366,6 +395,7 @@ async function uploadPaymentProof(req, res, next) {
       });
     }
 
+    // Simpan URL lama untuk dihapus setelah upload baru & commit DB berhasil
     const oldProofUrl = order.payment_proof_url;
     uploadedProofUrl = await uploadImageToSupabase(req.file, 'payment-proofs');
 
@@ -376,6 +406,7 @@ async function uploadPaymentProof(req, res, next) {
 
     await transaction.commit();
 
+    // Hapus file bukti transfer lama di Supabase Storage agar tidak menyisakan file yatim (orphan)
     if (oldProofUrl) {
       await deleteImageFromSupabase(oldProofUrl);
     }
@@ -391,6 +422,7 @@ async function uploadPaymentProof(req, res, next) {
     });
   } catch (error) {
     await transaction.rollback();
+    // Jika DB gagal setelah file terlanjur terunggah, hapus file baru agar storage tetap bersih
     if (uploadedProofUrl) {
       await deleteImageFromSupabase(uploadedProofUrl);
     }
@@ -398,9 +430,11 @@ async function uploadPaymentProof(req, res, next) {
   }
 }
 
+// PUT /api/orders/:id/status — Perbarui status/data pesanan & sinkronisasi stok otomatis (Khusus Admin)
 async function updateOrderStatus(req, res, next) {
   const transaction = await sequelize.transaction();
   try {
+    // Muat pesanan beserta item-itemnya dalam transaksi
     const order = await Order.findByPk(req.params.id, {
       include: [
         {
@@ -423,6 +457,7 @@ async function updateOrderStatus(req, res, next) {
     const oldStatus = order.status;
     let newStatus = oldStatus;
 
+    // Validasi status baru dan cek apakah transisi status diperbolehkan oleh ALLOWED_TRANSITIONS
     if (req.body.status !== undefined && req.body.status !== '') {
       const requestedStatus = String(req.body.status).trim();
       if (!VALID_STATUSES.includes(requestedStatus)) {
@@ -448,6 +483,7 @@ async function updateOrderStatus(req, res, next) {
       updatePayload.status = newStatus;
     }
 
+    // Validasi pembaruan alamat pengiriman jika dikirim
     if (req.body.shipping_address !== undefined) {
       const addr = String(req.body.shipping_address).trim();
       if (!addr) {
@@ -460,6 +496,7 @@ async function updateOrderStatus(req, res, next) {
       updatePayload.shipping_address = addr;
     }
 
+    // Validasi pembaruan extra_attributes jika dikirim
     const extraResult = parseExtraAttributes(req.body.extra_attributes);
     if (!extraResult.valid) {
       await transaction.rollback();
@@ -472,9 +509,11 @@ async function updateOrderStatus(req, res, next) {
       updatePayload.extra_attributes = extraResult.value;
     }
 
+    // Cek perubahan status pemotongan stok (sebelumnya belum dipotong vs sekarang dipotong, atau sebaliknya)
     const wasDeducted = STOCK_DEDUCTED_STATUSES.includes(oldStatus);
     const willBeDeducted = STOCK_DEDUCTED_STATUSES.includes(newStatus);
 
+    // Skenario 1: Status berubah dari "Menunggu Konfirmasi" ke "Diproses" -> Kurangi stok & catat mutasi KELUAR
     if (!wasDeducted && willBeDeducted) {
       for (const item of order.items) {
         const product = await Product.findByPk(item.product_id, {
@@ -503,6 +542,7 @@ async function updateOrderStatus(req, res, next) {
           { transaction }
         );
 
+        // Catat riwayat pengurangan stok otomatis di tabel stock_movements
         await StockMovement.create(
           {
             product_id: product.id,
@@ -518,6 +558,7 @@ async function updateOrderStatus(req, res, next) {
         );
       }
     } else if (wasDeducted && !willBeDeducted) {
+      // Skenario 2: Status berubah dari "Diproses" ke "Dibatalkan" -> Kembalikan stok & catat mutasi MASUK
       for (const item of order.items) {
         const product = await Product.findByPk(item.product_id, {
           transaction,
@@ -530,6 +571,7 @@ async function updateOrderStatus(req, res, next) {
             { transaction }
           );
 
+          // Catat riwayat pengembalian stok otomatis di tabel stock_movements
           await StockMovement.create(
             {
               product_id: product.id,
@@ -547,6 +589,7 @@ async function updateOrderStatus(req, res, next) {
       }
     }
 
+    // Simpan perubahan pesanan jika ada field yang diperbarui
     if (Object.keys(updatePayload).length > 0) {
       await order.update(updatePayload, { transaction });
     }
@@ -568,6 +611,7 @@ async function updateOrderStatus(req, res, next) {
   }
 }
 
+// PUT /api/orders/:id/cancel — Pembatalan pesanan oleh Customer sebelum dikonfirmasi Admin
 async function cancelOrder(req, res, next) {
   try {
     const order = await Order.findByPk(req.params.id);
@@ -579,6 +623,7 @@ async function cancelOrder(req, res, next) {
       });
     }
 
+    // Validasi kepemilikan pesanan
     if (order.user_id !== req.user.id) {
       return res.status(403).json({
         success: false,
@@ -586,6 +631,7 @@ async function cancelOrder(req, res, next) {
       });
     }
 
+    // Customer hanya boleh membatalkan pesanan yang belum diproses (stok juga belum terpotong di tahap ini)
     if (order.status !== 'Menunggu Konfirmasi') {
       return res.status(400).json({
         success: false,
@@ -609,6 +655,7 @@ async function cancelOrder(req, res, next) {
   }
 }
 
+// DELETE /api/orders/:id — Menghapus data pesanan berstatus Dibatalkan beserta bukti transfernya (Khusus Admin)
 async function deleteOrder(req, res, next) {
   try {
     const order = await Order.findByPk(req.params.id);
@@ -619,6 +666,7 @@ async function deleteOrder(req, res, next) {
       });
     }
 
+    // Proteksi jejak audit: pesanan aktif atau selesai tidak boleh dihapus permanen
     if (order.status !== 'Dibatalkan') {
       return res.status(400).json({
         success: false,
@@ -629,6 +677,7 @@ async function deleteOrder(req, res, next) {
     const oldProofUrl = order.payment_proof_url;
     await order.destroy();
 
+    // Bersihkan foto bukti pembayaran di Supabase Storage jika ada
     if (oldProofUrl) {
       await deleteImageFromSupabase(oldProofUrl);
     }

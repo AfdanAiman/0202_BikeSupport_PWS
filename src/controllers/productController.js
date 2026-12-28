@@ -1,3 +1,4 @@
+// Mengimpor operator Sequelize, transaksi, model terkait produk, dan helper Supabase Storage
 const { Op } = require('sequelize');
 const {
   sequelize,
@@ -11,16 +12,20 @@ const {
   deleteImageFromSupabase,
 } = require('../utils/supabaseStorage');
 
+// Helper untuk memvalidasi & mem-parsing spesifikasi dinamis produk (array { attribute_key, attribute_value })
 function parseProductAttributes(raw) {
+  // Jika field tidak dikirim sama sekali (penting saat update parsial agar atribut lama tidak terhapus)
   if (raw === undefined) {
     return { provided: false, valid: true, value: [] };
   }
 
+  // Jika dikirim null atau string kosong, berarti mengosongkan seluruh spesifikasi produk
   if (raw === null || raw === '') {
     return { provided: true, valid: true, value: [] };
   }
 
   let parsed = raw;
+  // Parse dari string JSON (wajib karena endpoint produk menggunakan multipart/form-data)
   if (typeof raw === 'string') {
     try {
       parsed = JSON.parse(raw);
@@ -33,6 +38,7 @@ function parseProductAttributes(raw) {
     }
   }
 
+  // Pastikan hasil parsing berupa array
   if (!Array.isArray(parsed)) {
     return {
       provided: true,
@@ -41,6 +47,7 @@ function parseProductAttributes(raw) {
     };
   }
 
+  // Validasi setiap baris spesifikasi agar key dan value tidak kosong
   const cleaned = [];
   for (const item of parsed) {
     const key = typeof item?.attribute_key === 'string' ? item.attribute_key.trim() : '';
@@ -58,16 +65,19 @@ function parseProductAttributes(raw) {
   return { provided: true, valid: true, value: cleaned };
 }
 
+// GET /api/products — Mengambil katalog produk lengkap dengan pencarian (?search=) dan filter kategori (?category_id=)
 async function getAllProducts(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const categoryId = req.query.category_id ? Number(req.query.category_id) : null;
 
     const where = {};
+    // Filter berdasarkan ID kategori jika parameter valid
     if (categoryId && !Number.isNaN(categoryId)) {
       where.category_id = categoryId;
     }
 
+    // Pencarian case-insensitive berdasarkan nama produk maupun nama kategorinya
     if (search) {
       where[Op.or] = [
         { name: { [Op.iLike]: `%${search}%` } },
@@ -75,6 +85,7 @@ async function getAllProducts(req, res, next) {
       ];
     }
 
+    // Ambil produk beserta relasi kategori dan spesifikasi dinamisnya
     const products = await Product.findAll({
       where,
       include: [
@@ -106,6 +117,7 @@ async function getAllProducts(req, res, next) {
   }
 }
 
+// GET /api/products/:id — Mengambil detail lengkap satu produk beserta kategori dan spesifikasinya
 async function getProductById(req, res, next) {
   try {
     const product = await Product.findByPk(req.params.id, {
@@ -141,11 +153,14 @@ async function getProductById(req, res, next) {
   }
 }
 
+// POST /api/products — Menambahkan produk baru, spesifikasi dinamis, & upload foto ke Supabase Storage (Khusus Admin)
 async function createProduct(req, res, next) {
+  // Gunakan transaksi agar penyimpanan produk dan tabel product_attributes berjalan atomik
   const transaction = await sequelize.transaction();
   let uploadedImageUrl = null;
 
   try {
+    // Sanitasi dan konversi tipe data dari multipart/form-data (semua field masuk sebagai string)
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
     const description =
       typeof req.body.description === 'string' ? req.body.description.trim() : null;
@@ -157,6 +172,7 @@ async function createProduct(req, res, next) {
         ? Number(req.body.min_stock)
         : 5;
 
+    // Validasi nama produk
     if (!name) {
       await transaction.rollback();
       return res.status(400).json({
@@ -165,6 +181,7 @@ async function createProduct(req, res, next) {
       });
     }
 
+    // Validasi ID kategori dan pastikan kategori benar-benar ada di database
     if (!Number.isInteger(categoryId) || categoryId <= 0) {
       await transaction.rollback();
       return res.status(400).json({
@@ -182,6 +199,7 @@ async function createProduct(req, res, next) {
       });
     }
 
+    // Validasi harga, stok awal, dan batas minimum stok
     if (Number.isNaN(price) || price <= 0) {
       await transaction.rollback();
       return res.status(400).json({
@@ -206,6 +224,7 @@ async function createProduct(req, res, next) {
       });
     }
 
+    // Validasi spesifikasi dinamis (attributes)
     const attrResult = parseProductAttributes(req.body.attributes);
     if (!attrResult.valid) {
       await transaction.rollback();
@@ -215,10 +234,12 @@ async function createProduct(req, res, next) {
       });
     }
 
+    // Unggah gambar ke Supabase Storage (folder products) jika berkas disertakan oleh Multer
     if (req.file) {
       uploadedImageUrl = await uploadImageToSupabase(req.file, 'products');
     }
 
+    // Simpan data utama produk ke tabel products
     const newProduct = await Product.create(
       {
         category_id: categoryId,
@@ -232,6 +253,7 @@ async function createProduct(req, res, next) {
       { transaction }
     );
 
+    // Simpan daftar spesifikasi dinamis ke tabel product_attributes jika tidak kosong
     if (attrResult.value.length > 0) {
       await ProductAttribute.bulkCreate(
         attrResult.value.map((attr) => ({
@@ -245,6 +267,7 @@ async function createProduct(req, res, next) {
 
     await transaction.commit();
 
+    // Muat kembali produk lengkap dengan kategori dan atributnya untuk respons JSON
     const createdWithRelations = await Product.findByPk(newProduct.id, {
       include: [
         { model: Category, as: 'category', attributes: ['id', 'name'] },
@@ -259,6 +282,7 @@ async function createProduct(req, res, next) {
     });
   } catch (error) {
     await transaction.rollback();
+    // Rollback gambar di Supabase Storage jika penyimpanan ke PostgreSQL gagal
     if (uploadedImageUrl) {
       await deleteImageFromSupabase(uploadedImageUrl);
     }
@@ -266,6 +290,7 @@ async function createProduct(req, res, next) {
   }
 }
 
+// PUT /api/products/:id — Memperbarui data produk secara parsial, spesifikasi dinamis, dan opsional ganti foto (Khusus Admin)
 async function updateProduct(req, res, next) {
   const transaction = await sequelize.transaction();
   let uploadedImageUrl = null;
@@ -280,6 +305,7 @@ async function updateProduct(req, res, next) {
       });
     }
 
+    // Menampung hanya field yang benar-benar dikirim (partial update)
     const updatePayload = {};
 
     if (req.body.name !== undefined) {
@@ -355,6 +381,7 @@ async function updateProduct(req, res, next) {
       updatePayload.min_stock = minStock;
     }
 
+    // Validasi spesifikasi produk jika ikut dikirim
     const attrResult = parseProductAttributes(req.body.attributes);
     if (!attrResult.valid) {
       await transaction.rollback();
@@ -364,6 +391,7 @@ async function updateProduct(req, res, next) {
       });
     }
 
+    // Jika ada foto baru, unggah dulu ke Supabase Storage dan simpan URL lama untuk dihapus setelah commit
     const oldImageUrl = product.image_url;
     if (req.file) {
       uploadedImageUrl = await uploadImageToSupabase(req.file, 'products');
@@ -374,6 +402,7 @@ async function updateProduct(req, res, next) {
       await product.update(updatePayload, { transaction });
     }
 
+    // Jika field attributes dikirim, ganti seluruh spesifikasi lama dengan daftar yang baru
     if (attrResult.provided) {
       await ProductAttribute.destroy({
         where: { product_id: product.id },
@@ -394,6 +423,7 @@ async function updateProduct(req, res, next) {
 
     await transaction.commit();
 
+    // Hapus foto lama di Supabase Storage setelah foto baru sukses tersimpan di DB
     if (uploadedImageUrl && oldImageUrl) {
       await deleteImageFromSupabase(oldImageUrl);
     }
@@ -420,6 +450,7 @@ async function updateProduct(req, res, next) {
   }
 }
 
+// DELETE /api/products/:id — Menghapus produk beserta foto di Supabase Storage (Khusus Admin)
 async function deleteProduct(req, res, next) {
   try {
     const product = await Product.findByPk(req.params.id);
@@ -430,6 +461,7 @@ async function deleteProduct(req, res, next) {
       });
     }
 
+    // Cegah penghapusan produk yang sudah pernah dibeli agar riwayat nota transaksi tetap utuh
     const orderItemCount = await OrderItem.count({
       where: { product_id: product.id },
     });
@@ -444,6 +476,7 @@ async function deleteProduct(req, res, next) {
     const oldImageUrl = product.image_url;
     await product.destroy();
 
+    // Hapus berkas gambar produk di Supabase Storage secara otomatis (auto-delete)
     if (oldImageUrl) {
       await deleteImageFromSupabase(oldImageUrl);
     }

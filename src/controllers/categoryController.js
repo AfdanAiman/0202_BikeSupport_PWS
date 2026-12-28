@@ -1,13 +1,16 @@
+// Mengimpor operator query Sequelize (seperti Op.iLike) dan model Category serta Product
 const { Op } = require('sequelize');
 const { Category, Product } = require('../models');
 
-// Helper untuk memvalidasi & mem-parsing kolom JSON extra_attributes
+// Helper untuk memvalidasi & mem-parsing kolom JSON extra_attributes agar selalu berupa objek key-value yang bersih
 function parseExtraAttributes(raw) {
+
   if (raw === undefined || raw === null || raw === '') {
     return { valid: true, value: null };
   }
 
   let parsed = raw;
+  
   if (typeof raw === 'string') {
     try {
       parsed = JSON.parse(raw);
@@ -16,6 +19,7 @@ function parseExtraAttributes(raw) {
     }
   }
 
+  // Pastikan hasil parsing berupa objek biasa (bukan array, null, atau tipe primitif)
   if (typeof parsed !== 'object' || Array.isArray(parsed) || parsed === null) {
     return {
       valid: false,
@@ -23,7 +27,7 @@ function parseExtraAttributes(raw) {
     };
   }
 
-  // Bersihkan pasangan key kosong
+  // Bersihkan spasi berlebih dan abaikan key yang kosong
   const cleaned = {};
   for (const [k, v] of Object.entries(parsed)) {
     const key = String(k).trim();
@@ -32,22 +36,26 @@ function parseExtraAttributes(raw) {
     }
   }
 
+  // Kembalikan objek bersih atau null jika tidak ada properti tersisa
   return {
     valid: true,
     value: Object.keys(cleaned).length > 0 ? cleaned : null,
   };
 }
 
-// GET /api/categories — REQ-CAT-01, REQ-CAT-02, REQ-CUST-01
+// GET /api/categories — Mengambil seluruh daftar kategori beserta fitur pencarian (?search=)
 async function getAllCategories(req, res, next) {
   try {
+    
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const where = {};
 
+    // Filter nama kategori secara case-insensitive menggunakan operator iLike (PostgreSQL)
     if (search) {
       where.name = { [Op.iLike]: `%${search}%` };
     }
 
+    // Ambil data kategori urut berdasarkan ID terkecil
     const categories = await Category.findAll({
       where,
       order: [['id', 'ASC']],
@@ -59,11 +67,12 @@ async function getAllCategories(req, res, next) {
       data: categories,
     });
   } catch (error) {
+    // Teruskan error tak terduga ke global error handler di server.js
     next(error);
   }
 }
 
-// GET /api/categories/:id
+// GET /api/categories/:id — Mengambil detail satu kategori berdasarkan Primary Key (ID)
 async function getCategoryById(req, res, next) {
   try {
     const category = await Category.findByPk(req.params.id);
@@ -84,13 +93,15 @@ async function getCategoryById(req, res, next) {
   }
 }
 
-// POST /api/categories — REQ-CAT-03
+// POST /api/categories — Menambahkan kategori baru (Khusus Admin)
 async function createCategory(req, res, next) {
   try {
+   
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
     const description =
       typeof req.body.description === 'string' ? req.body.description.trim() : null;
 
+    // Validasi kolom wajib nama kategori
     if (!name) {
       return res.status(400).json({
         success: false,
@@ -98,6 +109,7 @@ async function createCategory(req, res, next) {
       });
     }
 
+    // Validasi struktur JSON extra_attributes jika disertakan
     const extraResult = parseExtraAttributes(req.body.extra_attributes);
     if (!extraResult.valid) {
       return res.status(400).json({
@@ -106,6 +118,7 @@ async function createCategory(req, res, next) {
       });
     }
 
+    // Simpan kategori baru ke tabel categories
     const newCategory = await Category.create({
       name,
       description: description || null,
@@ -122,9 +135,10 @@ async function createCategory(req, res, next) {
   }
 }
 
-// PUT /api/categories/:id — REQ-CAT-04
+// PUT /api/categories/:id — Memperbarui data kategori yang sudah ada (Khusus Admin)
 async function updateCategory(req, res, next) {
   try {
+    // Cari kategori target berdasarkan ID
     const category = await Category.findByPk(req.params.id);
     if (!category) {
       return res.status(404).json({
@@ -133,6 +147,7 @@ async function updateCategory(req, res, next) {
       });
     }
 
+    // Mendukung pembaruan parsial: gunakan nilai baru jika dikirim, jika tidak pertahankan nilai lama
     const name =
       req.body.name !== undefined
         ? String(req.body.name).trim()
@@ -152,6 +167,7 @@ async function updateCategory(req, res, next) {
           : String(req.body.description).trim() || null
         : category.description;
 
+    // Validasi ulang extra_attributes hanya jika dikirim pada request body
     let extraAttributes = category.extra_attributes;
     if (req.body.extra_attributes !== undefined) {
       const extraResult = parseExtraAttributes(req.body.extra_attributes);
@@ -164,6 +180,7 @@ async function updateCategory(req, res, next) {
       extraAttributes = extraResult.value;
     }
 
+    // Terapkan pembaruan ke database
     await category.update({
       name,
       description,
@@ -180,7 +197,7 @@ async function updateCategory(req, res, next) {
   }
 }
 
-// DELETE /api/categories/:id — REQ-CAT-05 (Tolak jika masih digunakan oleh produk)
+// DELETE /api/categories/:id — Menghapus kategori dengan proteksi integritas relasi produk (Khusus Admin)
 async function deleteCategory(req, res, next) {
   try {
     const category = await Category.findByPk(req.params.id);
@@ -191,10 +208,12 @@ async function deleteCategory(req, res, next) {
       });
     }
 
+    // Hitung jumlah produk yang masih memakai kategori ini agar tidak merusak relasi Foreign Key
     const productCount = await Product.count({
       where: { category_id: category.id },
     });
 
+    // Tolak penghapusan jika masih ada produk aktif pada kategori tersebut
     if (productCount > 0) {
       return res.status(400).json({
         success: false,

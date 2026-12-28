@@ -1,13 +1,15 @@
+// Mengimpor bcryptjs (hashing kata sandi), operator Sequelize, serta model User & Order
 const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 const { User, Order } = require('../models');
 
+// Konstanta validasi email, daftar role/status resmi, dan kolom aman yang boleh dikirim ke klien (tanpa password)
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VALID_ROLES = ['Admin', 'Customer'];
 const VALID_STATUSES = ['Aktif', 'Nonaktif'];
 const SAFE_USER_ATTRIBUTES = ['id', 'name', 'email', 'role', 'status'];
 
-// GET /api/users/me — REQ-PROF-01 (Profil akun yang sedang login)
+// GET /api/users/me — Mengambil profil akun pengguna yang sedang login berdasarkan ID di token JWT
 async function getMyProfile(req, res, next) {
   try {
     const user = await User.findByPk(req.user.id, {
@@ -31,7 +33,7 @@ async function getMyProfile(req, res, next) {
   }
 }
 
-// GET /api/users — REQ-USR-01, REQ-USR-02 (Khusus Admin)
+// GET /api/users — Mengambil daftar seluruh pengguna dengan pencarian & filter (?search=, ?role=, ?status=) (Khusus Admin)
 async function getAllUsers(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
@@ -40,6 +42,7 @@ async function getAllUsers(req, res, next) {
 
     const where = {};
 
+    // Terapkan filter role dan status jika valid
     if (role && VALID_ROLES.includes(role)) {
       where.role = role;
     }
@@ -48,6 +51,7 @@ async function getAllUsers(req, res, next) {
       where.status = status;
     }
 
+    // Pencarian case-insensitive berdasarkan nama atau alamat email
     if (search) {
       where[Op.or] = [
         { name: { [Op.iLike]: `%${search}%` } },
@@ -71,10 +75,11 @@ async function getAllUsers(req, res, next) {
   }
 }
 
-// GET /api/users/:id — Detail pengguna (Admin atau pemilik akun sendiri)
+// GET /api/users/:id — Mengambil detail pengguna (Admin bebas akses, Customer hanya akun sendiri)
 async function getUserById(req, res, next) {
   try {
     const targetId = Number(req.params.id);
+    // Proteksi agar Customer tidak bisa melihat profil akun pengguna lain
     if (req.user.role === 'Customer' && targetId !== req.user.id) {
       return res.status(403).json({
         success: false,
@@ -103,15 +108,17 @@ async function getUserById(req, res, next) {
   }
 }
 
-// POST /api/users — REQ-USR-03 (Tambah akun Admin/Customer baru oleh Admin)
+// POST /api/users — Menambahkan akun Admin atau Customer baru (Khusus Admin)
 async function createUser(req, res, next) {
   try {
+    // Normalisasi input (email diubah ke huruf kecil agar pencarian & keunikan konsisten)
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     const role = typeof req.body.role === 'string' ? req.body.role.trim() : 'Admin';
     const status = typeof req.body.status === 'string' ? req.body.status.trim() : 'Aktif';
 
+    // Validasi kelengkapan dan format seluruh field wajib
     if (!name) {
       return res.status(400).json({
         success: false,
@@ -147,6 +154,7 @@ async function createUser(req, res, next) {
       });
     }
 
+    // Pastikan email belum pernah terdaftar di database
     const existing = await User.findOne({ where: { email } });
     if (existing) {
       return res.status(400).json({
@@ -155,6 +163,7 @@ async function createUser(req, res, next) {
       });
     }
 
+    // Enkripsi kata sandi menggunakan bcrypt dengan 10 salt rounds sebelum disimpan
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const newUser = await User.create({
@@ -165,6 +174,7 @@ async function createUser(req, res, next) {
       status,
     });
 
+    // Kembalikan data akun tanpa menyertakan hash kata sandi
     return res.status(201).json({
       success: true,
       message: `Akun ${role} berhasil ditambahkan.`,
@@ -181,7 +191,7 @@ async function createUser(req, res, next) {
   }
 }
 
-// PUT /api/users/:id — REQ-USR-04 (Admin ubah data/status) & Edit Profil Mandiri
+// PUT /api/users/:id — Memperbarui data pengguna (Admin ubah semua field; Customer hanya nama & sandi sendiri)
 async function updateUser(req, res, next) {
   try {
     const user = await User.findByPk(req.params.id);
@@ -204,6 +214,7 @@ async function updateUser(req, res, next) {
 
     const updatePayload = {};
 
+    // Pembaruan nama lengkap (diizinkan untuk Admin & Customer pemilik akun)
     if (req.body.name !== undefined) {
       const name = String(req.body.name).trim();
       if (!name) {
@@ -215,6 +226,7 @@ async function updateUser(req, res, next) {
       updatePayload.name = name;
     }
 
+    // Pembaruan kata sandi baru dengan hashing bcrypt ulang
     if (req.body.password !== undefined && req.body.password !== '') {
       const password = String(req.body.password);
       if (password.length < 6) {
@@ -236,6 +248,7 @@ async function updateUser(req, res, next) {
             message: 'Format alamat email tidak valid.',
           });
         }
+        // Cek duplikasi email pada akun lain (mengecualikan ID user yang sedang diedit)
         const duplicate = await User.findOne({
           where: {
             email,
@@ -259,6 +272,7 @@ async function updateUser(req, res, next) {
             message: 'Peran (role) wajib bernilai Admin atau Customer.',
           });
         }
+        // Proteksi agar Admin tidak mengunci akses dirinya sendiri
         if (isSelf && role !== 'Admin') {
           return res.status(400).json({
             success: false,
@@ -276,6 +290,7 @@ async function updateUser(req, res, next) {
             message: 'Status wajib bernilai Aktif atau Nonaktif.',
           });
         }
+        // Proteksi agar Admin tidak menonaktifkan akunnya sendiri saat sedang login
         if (isSelf && status === 'Nonaktif') {
           return res.status(400).json({
             success: false,
@@ -306,7 +321,7 @@ async function updateUser(req, res, next) {
   }
 }
 
-// DELETE /api/users/:id — REQ-USR-05 (Hapus akun dengan proteksi akun sendiri & riwayat pesanan)
+// DELETE /api/users/:id — Menghapus akun pengguna dengan proteksi akun sendiri & riwayat pesanan (Khusus Admin)
 async function deleteUser(req, res, next) {
   try {
     const user = await User.findByPk(req.params.id);
@@ -317,6 +332,7 @@ async function deleteUser(req, res, next) {
       });
     }
 
+    // Tolak jika Admin mencoba menghapus akunnya sendiri
     if (user.id === req.user.id) {
       return res.status(400).json({
         success: false,
@@ -324,6 +340,7 @@ async function deleteUser(req, res, next) {
       });
     }
 
+    // Cek apakah akun masih memiliki riwayat pesanan agar data transaksi tidak yatim/hilang
     const orderCount = await Order.count({
       where: { user_id: user.id },
     });

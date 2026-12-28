@@ -1,8 +1,11 @@
+// Mengimpor operator query, instance Sequelize (untuk transaksi), serta model StockMovement & Product
 const { Op } = require('sequelize');
 const { sequelize, StockMovement, Product } = require('../models');
 
+// Nilai ENUM resmi yang diizinkan untuk jenis mutasi gudang
 const VALID_TYPES = ['MASUK', 'KELUAR'];
 
+// Helper validasi & sanitasi kolom JSON extra_attributes
 function parseExtraAttributes(raw) {
   if (raw === undefined) {
     return { provided: false, valid: true, value: null };
@@ -48,6 +51,7 @@ function parseExtraAttributes(raw) {
   };
 }
 
+// Konfigurasi relasi JOIN untuk menampilkan ringkasan produk pada setiap baris mutasi stok
 const movementInclude = [
   {
     model: Product,
@@ -56,7 +60,7 @@ const movementInclude = [
   },
 ];
 
-// GET /api/stock-movements — REQ-STK-01, REQ-STK-02
+// GET /api/stock-movements — Mengambil riwayat mutasi stok dengan pencarian & filter (?search=, ?type=, ?product_id=)
 async function getAllStockMovements(req, res, next) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
@@ -65,14 +69,17 @@ async function getAllStockMovements(req, res, next) {
 
     const where = {};
 
+    // Filter jenis mutasi (MASUK / KELUAR) jika valid
     if (type && VALID_TYPES.includes(type)) {
       where.type = type;
     }
 
+    // Filter berdasarkan ID produk tertentu
     if (productId && Number.isInteger(productId) && productId > 0) {
       where.product_id = productId;
     }
 
+    // Pencarian case-insensitive pada catatan mutasi maupun nama produk terkait
     if (search) {
       where[Op.or] = [
         { notes: { [Op.iLike]: `%${search}%` } },
@@ -80,6 +87,7 @@ async function getAllStockMovements(req, res, next) {
       ];
     }
 
+    // Urutkan dari riwayat mutasi paling baru
     const movements = await StockMovement.findAll({
       where,
       include: movementInclude,
@@ -99,7 +107,7 @@ async function getAllStockMovements(req, res, next) {
   }
 }
 
-// GET /api/stock-movements/:id
+// GET /api/stock-movements/:id — Mengambil detail satu catatan mutasi stok berdasarkan ID
 async function getStockMovementById(req, res, next) {
   try {
     const movement = await StockMovement.findByPk(req.params.id, {
@@ -123,7 +131,7 @@ async function getStockMovementById(req, res, next) {
   }
 }
 
-// POST /api/stock-movements — REQ-STK-03 (Tambah Mutasi MASUK/KELUAR & Sinkronisasi Stok)
+// POST /api/stock-movements — Mencatat mutasi MASUK/KELUAR baru sekaligus menyinkronkan stok produk secara atomik
 async function createStockMovement(req, res, next) {
   const transaction = await sequelize.transaction();
   try {
@@ -132,6 +140,7 @@ async function createStockMovement(req, res, next) {
     const quantity = Number(req.body.quantity);
     const notes = typeof req.body.notes === 'string' ? req.body.notes.trim() : null;
 
+    // Validasi input wajib: product_id, type (MASUK/KELUAR), dan quantity > 0
     if (!Number.isInteger(productId) || productId <= 0) {
       await transaction.rollback();
       return res.status(400).json({
@@ -165,6 +174,7 @@ async function createStockMovement(req, res, next) {
       });
     }
 
+    // Kunci baris produk (FOR UPDATE) agar perhitungan stok aman dari konflik transaksi bersamaan
     const product = await Product.findByPk(productId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -178,6 +188,7 @@ async function createStockMovement(req, res, next) {
       });
     }
 
+    // Hitung stok baru dan tolak jika mutasi KELUAR melebihi stok tersedia
     let newStock = product.stock;
     if (type === 'MASUK') {
       newStock = product.stock + quantity;
@@ -192,6 +203,7 @@ async function createStockMovement(req, res, next) {
       newStock = product.stock - quantity;
     }
 
+    // Perbarui stok produk dan simpan catatan mutasi dalam satu transaksi atomik
     await product.update({ stock: newStock }, { transaction });
 
     const newMovement = await StockMovement.create(
@@ -222,7 +234,7 @@ async function createStockMovement(req, res, next) {
   }
 }
 
-// PUT /api/stock-movements/:id — Ubah catatan, extra_attributes, atau koreksi mutasi manual
+// PUT /api/stock-movements/:id — Koreksi mutasi stok manual (otomatis menghitung ulang selisih stok produk)
 async function updateStockMovement(req, res, next) {
   const transaction = await sequelize.transaction();
   try {
@@ -235,6 +247,7 @@ async function updateStockMovement(req, res, next) {
       });
     }
 
+    // Deteksi apakah mutasi ini dihasilkan otomatis dari transaksi pesanan
     const isOrderLinked = Boolean(movement.extra_attributes && movement.extra_attributes.order_id);
 
     const newType =
@@ -262,6 +275,7 @@ async function updateStockMovement(req, res, next) {
 
     const typeOrQtyChanged = newType !== movement.type || newQuantity !== movement.quantity;
 
+    // Lindungi integritas data: tipe/jumlah mutasi yang terkait pesanan tidak boleh diedit manual
     if (isOrderLinked && typeOrQtyChanged) {
       await transaction.rollback();
       return res.status(400).json({
@@ -279,6 +293,7 @@ async function updateStockMovement(req, res, next) {
       });
     }
 
+    // Jika tipe atau jumlah berubah, hitung ulang stok produk dengan membatalkan efek lama lalu menerapkan efek baru
     if (typeOrQtyChanged) {
       const product = await Product.findByPk(movement.product_id, {
         transaction,
@@ -298,6 +313,7 @@ async function updateStockMovement(req, res, next) {
       const newEffect = newType === 'MASUK' ? newQuantity : -newQuantity;
       const adjustedStock = product.stock - oldEffect + newEffect;
 
+      // Tolak jika hasil penyesuaian membuat stok produk menjadi minus
       if (adjustedStock < 0) {
         await transaction.rollback();
         return res.status(400).json({
@@ -341,7 +357,7 @@ async function updateStockMovement(req, res, next) {
   }
 }
 
-// DELETE /api/stock-movements/:id — REQ-STK-05 (Hapus mutasi manual & kembalikan stok produk)
+// DELETE /api/stock-movements/:id — Menghapus mutasi manual & mengembalikan (revert) stok produk
 async function deleteStockMovement(req, res, next) {
   const transaction = await sequelize.transaction();
   try {
@@ -354,6 +370,7 @@ async function deleteStockMovement(req, res, next) {
       });
     }
 
+    // Mutasi hasil sinkronisasi pesanan tidak boleh dihapus manual agar audit transaksi tetap konsisten
     if (movement.extra_attributes && movement.extra_attributes.order_id) {
       await transaction.rollback();
       return res.status(400).json({
@@ -367,12 +384,14 @@ async function deleteStockMovement(req, res, next) {
       lock: transaction.LOCK.UPDATE,
     });
 
+    // Kembalikan stok produk ke kondisi sebelum mutasi ini terjadi (MASUK -> dikurangi, KELUAR -> ditambah)
     if (product) {
       const revertedStock =
         movement.type === 'MASUK'
           ? product.stock - movement.quantity
           : product.stock + movement.quantity;
 
+      // Tolak jika pembatalan mutasi MASUK menyebabkan stok menjadi negatif
       if (revertedStock < 0) {
         await transaction.rollback();
         return res.status(400).json({
